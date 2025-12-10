@@ -4,7 +4,6 @@
 function createFloatingUI() {
   if (document.getElementById("yt-whisper-btn")) return;
 
-  // Floating Button
   const btn = document.createElement("div");
   btn.id = "yt-whisper-btn";
   btn.textContent = "📝";
@@ -23,15 +22,14 @@ function createFloatingUI() {
   });
   document.body.appendChild(btn);
 
-  // Modal box
   const box = document.createElement("div");
   box.id = "yt-whisper-box";
   Object.assign(box.style, {
     position: "fixed",
     bottom: "70px",
     right: "20px",
-    width: "350px",
-    maxHeight: "450px",
+    width: "360px",
+    maxHeight: "480px",
     overflowY: "auto",
     background: "#fff",
     color: "#000",
@@ -44,7 +42,6 @@ function createFloatingUI() {
   });
   document.body.appendChild(box);
 
-  // Progress bar
   const progress = document.createElement("div");
   progress.id = "yt-whisper-progress";
   Object.assign(progress.style, {
@@ -55,7 +52,6 @@ function createFloatingUI() {
     marginTop: "6px"
   });
 
-  // Real-time result text container
   const result = document.createElement("div");
   result.id = "yt-whisper-result";
   result.style.whiteSpace = "pre-wrap";
@@ -65,20 +61,19 @@ function createFloatingUI() {
   box.appendChild(progress);
   box.appendChild(result);
 
-  // Toggle modal
   btn.addEventListener("click", () => {
     box.style.display = box.style.display === "block" ? "none" : "block";
   });
 }
 
-// SPA Support
+// SPA observer
 const observer = new MutationObserver(() => createFloatingUI());
 observer.observe(document.body, { childList: true, subtree: true });
 createFloatingUI();
 
 
 // ===========================
-// 2️⃣ Audio Recorder Helper
+// 2️⃣ Audio Recorder
 // ===========================
 let audioCtx, source, dest;
 
@@ -92,33 +87,26 @@ function initAudio(video) {
   }
 }
 
-// Convert Blob → Base64
-function blobToBase64(blob) {
+// Record full video
+async function recordFullVideo(video) {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result.split(",")[1]);
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-}
-
-// Record N seconds of audio
-async function recordSegment(duration) {
-  return new Promise((resolve, reject) => {
+    initAudio(video);
     const recorder = new MediaRecorder(dest.stream);
     let chunks = [];
     recorder.ondataavailable = e => chunks.push(e.data);
     recorder.onstop = () => resolve(new Blob(chunks, { type: "audio/webm" }));
     recorder.onerror = reject;
-
     recorder.start();
-    setTimeout(() => recorder.stop(), duration * 1000);
+
+    video.onended = () => {
+      recorder.stop();
+    };
   });
 }
 
 
 // ===========================
-// 3️⃣ Full Transcription Process (REAL-TIME)
+// 3️⃣ Transcription + Lyric Style
 // ===========================
 async function transcribeYouTubeVideo() {
   const btn = document.getElementById("yt-whisper-btn");
@@ -138,70 +126,54 @@ async function transcribeYouTubeVideo() {
   }
 
   box.style.display = "block";
-  result.textContent = "⏳ Initializing audio...\n";
+  result.textContent = "⏳ Recording full video...\n";
   progress.style.width = "0%";
 
-  initAudio(video);
+  const blob = await recordFullVideo(video);
+  result.textContent += "⬆️ Sending audio to server...\n";
 
-  const SEGMENT_SECONDS = 40;
-  const total = Math.floor(video.duration);
+  const formData = new FormData();
+  formData.append("audio", blob, "audio.webm");
 
-  for (let start = 0; start < total; start += SEGMENT_SECONDS) {
-    const duration = Math.min(SEGMENT_SECONDS, total - start);
+  try {
+    const res = await fetch("http://localhost:8000/transcribe", {
+      method: "POST",
+      body: formData
+    });
 
-    result.textContent += `🎧 Recording segment ${Math.floor(start / SEGMENT_SECONDS) + 1}...\n`;
+    const data = await res.json();
+    const words = data.words || [];
+    let lastEnd = 0;
+    let lyricText = "";
 
-    // ---- RECORD ----
-    let blob;
-    try {
-      blob = await recordSegment(duration);
-    } catch (e) {
-      result.textContent += `❌ Audio error: ${e}\n`;
-      btn.dataset.active = "false";
-      return;
-    }
+    words.forEach((w, i) => {
+      // Pauza > 0.3s → yangi satr
+      if (w.start - lastEnd > 0.3) lyricText += "\n";
 
-    result.textContent += "⬆️ Sending segment to server...\n";
-
-    const base64 = await blobToBase64(blob);
-
-    // ---- SEND TO PYTHON SERVER ----
-    try {
-      const res = await fetch("http://localhost:8000/transcribe", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ audio: base64 })
-      });
-
-      const data = await res.json();
-
-      // 🔥 REAL-TIME APPEND
-      if (data.text) {
-        result.textContent += data.text + "\n\n";
+      // Naqoratli yozish (musiqaga qarab)
+      if (w.word.match(/[.,!?:;]/)) {
+        lyricText += w.word + "\n";
       } else {
-        result.textContent += "[EMPTY RESPONSE]\n\n";
+        lyricText += w.word + " ";
       }
 
-    } catch (e) {
-      result.textContent += `[SERVER ERROR] ${e}\n`;
-    }
+      lastEnd = w.end;
+    });
 
-    // Progress bar
-    progress.style.width =
-      `${Math.min(100, Math.round(((start + duration) / total) * 100))}%`;
-
-    // Auto-scroll
+    result.textContent += "\n" + lyricText;
     result.scrollTop = result.scrollHeight;
+
+  } catch (e) {
+    result.textContent += `[SERVER ERROR] ${e}\n`;
   }
 
-  result.textContent += "✅ Finished!\n";
   progress.style.width = "100%";
   btn.dataset.active = "false";
 }
 
 
 // ===========================
-// 4️⃣ Button Click → Start
+// 4️⃣ Button Click
 // ===========================
 document.addEventListener("click", e => {
   if (e.target.id === "yt-whisper-btn") {

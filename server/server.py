@@ -1,16 +1,12 @@
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-import base64, tempfile
-import whisper
-import uvicorn
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
+import whisper
+import tempfile
+import shutil
+import os
+import uuid
 
-
-app = FastAPI()
-model = whisper.load_model("base")  # small/medium/large
-
-class AudioRequest(BaseModel):
-    audio: str
+app = FastAPI(title="Audio Transcription API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -19,17 +15,50 @@ app.add_middleware(
     allow_headers=["*"]
 )
 
-@app.post("/transcribe")
-async def transcribe(req: AudioRequest):
-    try:
-        audio_bytes = base64.b64decode(req.audio)
-        with tempfile.NamedTemporaryFile(suffix=".webm") as tmp:
-            tmp.write(audio_bytes)
-            tmp.flush()
-            result = model.transcribe(tmp.name)
-        return {"text": result["text"]}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+# Whisper modelini yuklash (katta fayllar uchun "medium" tavsiya qilinadi)
+model = whisper.load_model("small")
 
-if __name__=="__main__":
+
+@app.post("/transcribe")
+async def transcribe(audio: UploadFile = File(...)):
+    # Unikal fayl nomi yaratish
+    file_suffix = os.path.splitext(audio.filename)[-1] or ".webm"
+    tmp_file_path = f"tmp_{uuid.uuid4().hex}{file_suffix}"
+
+    try:
+        # Faylni vaqtincha saqlash
+        with open(tmp_file_path, "wb") as f:
+            shutil.copyfileobj(audio.file, f)
+
+        # Transcribe qilish
+        result = model.transcribe(tmp_file_path, word_timestamps=True)
+
+        # Word segmentlarini tayyorlash
+        words = []
+        for segment in result.get("segments", []):
+            for w in segment.get("words", []):
+                words.append({
+                    "word": w["word"],
+                    "start": round(w["start"], 3),
+                    "end": round(w["end"], 3)
+                })
+
+        return {
+            "filename": audio.filename,
+            "text": result.get("text", ""),
+            "segments": result.get("segments", []),
+            "words": words
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Transcription error: {str(e)}")
+
+    finally:
+        # Vaqtincha faylni o'chirish
+        if os.path.exists(tmp_file_path):
+            os.remove(tmp_file_path)
+
+
+if __name__ == "__main__":
+    import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
